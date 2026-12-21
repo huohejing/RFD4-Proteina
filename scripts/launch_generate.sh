@@ -465,6 +465,15 @@ if [ "$CONTAINER_TYPE" != "docker" ]; then
     # Apptainer: shebang in generate.py handles container execution via exec_core.sh
     cat >> "$SBATCH_FILE" << 'EOF'
 
+# A single-GPU allocation already binds the batch step to its GPU. Avoid an
+# unnecessary srun step, which can wait on reserved ports when jobs share a node.
+# Multi-GPU fan-out still needs one srun step per GPU for device binding.
+GEN_LAUNCH=()
+if [ "$GPUS_PER_JOB" -gt 1 ]; then
+    GEN_LAUNCH=(srun --exclusive --ntasks=1 --gpus=1
+        --cpus-per-task="$CPUS_PER_STEP" --cpu-bind=none --kill-on-bad-exit)
+fi
+
 # Run generation - each GPU gets its own job_id slice of the dataset
 GEN_PIDS=()
 for LOCAL_ID in $(seq 0 $((GPUS_PER_JOB - 1))); do
@@ -473,9 +482,7 @@ for LOCAL_ID in $(seq 0 $((GPUS_PER_JOB - 1))); do
         echo "Running generation with job_id=$JOB_ID on GPU $LOCAL_ID"
 EOF
     cat >> "$SBATCH_FILE" << EOF
-        AF3_DAEMON_RANK=\$LOCAL_ID AF2_DAEMON_RANK=\$LOCAL_ID srun --exclusive --ntasks=1 --gpus=1 \\
-            --cpus-per-task=\$CPUS_PER_STEP --cpu-bind=none \\
-            --kill-on-bad-exit $SCRIPT_GENERATE \\
+        AF3_DAEMON_RANK=\$LOCAL_ID AF2_DAEMON_RANK=\$LOCAL_ID "\${GEN_LAUNCH[@]}" $SCRIPT_GENERATE \\
             $CONFIG_HYDRA_ARGS \\
             $EXTRA_ARGS \\
             out_dir=$RUN_DIR \\
